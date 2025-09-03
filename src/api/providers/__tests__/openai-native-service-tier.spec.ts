@@ -75,7 +75,7 @@ describe("OpenAiNativeHandler - service tier + pricing", () => {
 		{ role: "user", content: [{ type: "text", text: "Hello!" }] as any },
 	]
 
-	it("includes service_tier=priority for gpt-5 and computes priority pricing", async () => {
+	it("includes service_tier=priority for gpt-5 streaming and computes priority pricing", async () => {
 		const handler = new OpenAiNativeHandler({
 			apiModelId: "gpt-5-2025-08-07",
 			openAiNativeApiKey: "test",
@@ -87,7 +87,7 @@ describe("OpenAiNativeHandler - service tier + pricing", () => {
 			chunks.push(chunk)
 		}
 
-		// Verify service_tier sent
+		// Verify service_tier is sent for streaming requests when selected and supported
 		expect(calledBodies[0].service_tier).toBe("priority")
 
 		// Verify cost uses priority pricing (input $2.50/M, output $20.00/M)

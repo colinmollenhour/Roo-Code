@@ -1,6 +1,6 @@
 import { VSCodeLink } from "@vscode/webview-ui-toolkit/react"
 
-import type { ModelInfo, ProviderSettings } from "@roo-code/types"
+import type { ModelInfo, ProviderSettings, ServiceTier } from "@roo-code/types"
 
 import { formatPrice } from "@src/utils/formatPrice"
 import { cn } from "@src/lib/utils"
@@ -129,52 +129,60 @@ export const ModelInfoView = ({
 					{setApiConfigurationField && (
 						<div className="flex flex-col gap-1 mb-2" data-testid="openai-service-tier">
 							<div className="flex items-center gap-1">
-								<label className="block font-medium mb-1">Service tier</label>
-								<StandardTooltip content="For faster processing of API requests, try the priority processing service tier. For lower prices with higher latency, try the flex processing tier.">
+								<label className="block font-medium mb-1">{t("settings:serviceTier.label")}</label>
+								<StandardTooltip content={t("settings:serviceTier.tooltip")}>
 									<i className="codicon codicon-info text-vscode-descriptionForeground text-xs" />
 								</StandardTooltip>
 							</div>
 							<Select
-								value={(apiConfiguration?.openAiNativeServiceTier as any) || "default"}
+								value={(apiConfiguration?.openAiNativeServiceTier as ServiceTier) || "default"}
 								onValueChange={(value) =>
-									setApiConfigurationField("openAiNativeServiceTier", value as any)
+									setApiConfigurationField("openAiNativeServiceTier", value as ServiceTier)
 								}>
 								<SelectTrigger className="w-full">
 									<SelectValue placeholder={t("settings:common.select")} />
 								</SelectTrigger>
 								<SelectContent>
-									<SelectItem value="default">Standard</SelectItem>
-									{allowedTiers.includes("flex") && <SelectItem value="flex">Flex</SelectItem>}
+									<SelectItem value="default">{t("settings:serviceTier.standard")}</SelectItem>
+									{allowedTiers.includes("flex") && (
+										<SelectItem value="flex">{t("settings:serviceTier.flex")}</SelectItem>
+									)}
 									{allowedTiers.includes("priority") && (
-										<SelectItem value="priority">Priority</SelectItem>
+										<SelectItem value="priority">{t("settings:serviceTier.priority")}</SelectItem>
 									)}
 								</SelectContent>
 							</Select>
 						</div>
 					)}
 					<div className="text-xs text-vscode-descriptionForeground mb-1">
-						Pricing by service tier (price per 1M tokens)
+						{t("settings:serviceTier.pricingTableTitle")}
 					</div>
 					<div className="border border-vscode-dropdown-border rounded-xs overflow-hidden">
 						<table className="w-full text-sm">
 							<thead className="bg-vscode-dropdown-background">
 								<tr>
-									<th className="text-left px-3 py-1.5">Tier</th>
-									<th className="text-right px-3 py-1.5">Input</th>
-									<th className="text-right px-3 py-1.5">Output</th>
-									<th className="text-right px-3 py-1.5">Cache reads</th>
+									<th className="text-left px-3 py-1.5">{t("settings:serviceTier.columns.tier")}</th>
+									<th className="text-right px-3 py-1.5">
+										{t("settings:serviceTier.columns.input")}
+									</th>
+									<th className="text-right px-3 py-1.5">
+										{t("settings:serviceTier.columns.output")}
+									</th>
+									<th className="text-right px-3 py-1.5">
+										{t("settings:serviceTier.columns.cacheReads")}
+									</th>
 								</tr>
 							</thead>
 							<tbody>
 								<tr className="border-t border-vscode-dropdown-border/60">
-									<td className="px-3 py-1.5">Standard</td>
+									<td className="px-3 py-1.5">{t("settings:serviceTier.standard")}</td>
 									<td className="px-3 py-1.5 text-right">{fmt(modelInfo?.inputPrice)}</td>
 									<td className="px-3 py-1.5 text-right">{fmt(modelInfo?.outputPrice)}</td>
 									<td className="px-3 py-1.5 text-right">{fmt(modelInfo?.cacheReadsPrice)}</td>
 								</tr>
 								{allowedTiers.includes("flex") && (
 									<tr className="border-t border-vscode-dropdown-border/60">
-										<td className="px-3 py-1.5">Flex</td>
+										<td className="px-3 py-1.5">{t("settings:serviceTier.flex")}</td>
 										<td className="px-3 py-1.5 text-right">
 											{fmt(tierPricing?.flex?.inputPrice ?? modelInfo?.inputPrice)}
 										</td>
@@ -188,7 +196,7 @@ export const ModelInfoView = ({
 								)}
 								{allowedTiers.includes("priority") && (
 									<tr className="border-t border-vscode-dropdown-border/60">
-										<td className="px-3 py-1.5">Priority</td>
+										<td className="px-3 py-1.5">{t("settings:serviceTier.priority")}</td>
 										<td className="px-3 py-1.5 text-right">
 											{fmt(tierPricing?.priority?.inputPrice ?? modelInfo?.inputPrice)}
 										</td>
