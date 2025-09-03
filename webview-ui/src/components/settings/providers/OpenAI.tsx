@@ -6,7 +6,6 @@ import type { ModelInfo, ProviderSettings } from "@roo-code/types"
 
 import { useAppTranslation } from "@src/i18n/TranslationContext"
 import { VSCodeButtonLink } from "@src/components/common/VSCodeButtonLink"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, StandardTooltip } from "@src/components/ui"
 
 import { inputEventTransform } from "../transforms"
 
@@ -16,7 +15,11 @@ type OpenAIProps = {
 	selectedModelInfo?: ModelInfo
 }
 
-export const OpenAI = ({ apiConfiguration, setApiConfigurationField, selectedModelInfo }: OpenAIProps) => {
+export const OpenAI = ({
+	apiConfiguration,
+	setApiConfigurationField,
+	selectedModelInfo: _selectedModelInfo,
+}: OpenAIProps) => {
 	const { t } = useAppTranslation()
 
 	const [openAiNativeBaseUrlSelected, setOpenAiNativeBaseUrlSelected] = useState(
@@ -75,43 +78,7 @@ export const OpenAI = ({ apiConfiguration, setApiConfigurationField, selectedMod
 				</VSCodeButtonLink>
 			)}
 
-			{(() => {
-				const allowedTiers = (selectedModelInfo?.allowedServiceTiers || []).filter(
-					(t) => t === "flex" || t === "priority",
-				)
-				if (allowedTiers.length === 0) return null
-
-				return (
-					<div className="flex flex-col gap-1 mt-2" data-testid="openai-service-tier">
-						<div className="flex items-center gap-1">
-							<label className="block font-medium mb-1">Service tier</label>
-							<StandardTooltip content="For faster processing of API requests, try the priority processing service tier. For lower prices with higher latency, try the flex processing tier.">
-								<i className="codicon codicon-info text-vscode-descriptionForeground text-xs" />
-							</StandardTooltip>
-						</div>
-
-						<Select
-							value={apiConfiguration.openAiNativeServiceTier || "default"}
-							onValueChange={(value) =>
-								setApiConfigurationField(
-									"openAiNativeServiceTier",
-									value as ProviderSettings["openAiNativeServiceTier"],
-								)
-							}>
-							<SelectTrigger className="w-full">
-								<SelectValue placeholder={t("settings:common.select")} />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectItem value="default">Standard</SelectItem>
-								{allowedTiers.includes("flex") && <SelectItem value="flex">Flex</SelectItem>}
-								{allowedTiers.includes("priority") && (
-									<SelectItem value="priority">Priority</SelectItem>
-								)}
-							</SelectContent>
-						</Select>
-					</div>
-				)
-			})()}
+			{/* Service tier selector moved next to pricing table in ModelInfoView */}
 		</>
 	)
 }

@@ -711,6 +711,8 @@ const ApiOptions = ({
 						modelInfo={selectedModelInfo}
 						isDescriptionExpanded={isDescriptionExpanded}
 						setIsDescriptionExpanded={setIsDescriptionExpanded}
+						apiConfiguration={apiConfiguration}
+						setApiConfigurationField={setApiConfigurationField}
 					/>
 				</>
 			)}

@@ -1,10 +1,11 @@
 import { VSCodeLink } from "@vscode/webview-ui-toolkit/react"
 
-import type { ModelInfo } from "@roo-code/types"
+import type { ModelInfo, ProviderSettings } from "@roo-code/types"
 
 import { formatPrice } from "@src/utils/formatPrice"
 import { cn } from "@src/lib/utils"
 import { useAppTranslation } from "@src/i18n/TranslationContext"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, StandardTooltip } from "@src/components/ui"
 
 import { ModelDescriptionMarkdown } from "./ModelDescriptionMarkdown"
 
@@ -14,6 +15,8 @@ type ModelInfoViewProps = {
 	modelInfo?: ModelInfo
 	isDescriptionExpanded: boolean
 	setIsDescriptionExpanded: (isExpanded: boolean) => void
+	apiConfiguration?: ProviderSettings
+	setApiConfigurationField?: <K extends keyof ProviderSettings>(field: K, value: ProviderSettings[K]) => void
 }
 
 export const ModelInfoView = ({
@@ -22,6 +25,8 @@ export const ModelInfoView = ({
 	modelInfo,
 	isDescriptionExpanded,
 	setIsDescriptionExpanded,
+	apiConfiguration,
+	setApiConfigurationField,
 }: ModelInfoViewProps) => {
 	const { t } = useAppTranslation()
 
@@ -121,6 +126,32 @@ export const ModelInfoView = ({
 
 			{shouldShowTierPricingTable && (
 				<div className="mt-2">
+					{setApiConfigurationField && (
+						<div className="flex flex-col gap-1 mb-2" data-testid="openai-service-tier">
+							<div className="flex items-center gap-1">
+								<label className="block font-medium mb-1">Service tier</label>
+								<StandardTooltip content="For faster processing of API requests, try the priority processing service tier. For lower prices with higher latency, try the flex processing tier.">
+									<i className="codicon codicon-info text-vscode-descriptionForeground text-xs" />
+								</StandardTooltip>
+							</div>
+							<Select
+								value={(apiConfiguration?.openAiNativeServiceTier as any) || "default"}
+								onValueChange={(value) =>
+									setApiConfigurationField("openAiNativeServiceTier", value as any)
+								}>
+								<SelectTrigger className="w-full">
+									<SelectValue placeholder={t("settings:common.select")} />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectItem value="default">Standard</SelectItem>
+									{allowedTiers.includes("flex") && <SelectItem value="flex">Flex</SelectItem>}
+									{allowedTiers.includes("priority") && (
+										<SelectItem value="priority">Priority</SelectItem>
+									)}
+								</SelectContent>
+							</Select>
+						</div>
+					)}
 					<div className="text-xs text-vscode-descriptionForeground mb-1">
 						Pricing by service tier (price per 1M tokens)
 					</div>

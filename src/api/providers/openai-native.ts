@@ -11,12 +11,14 @@ import {
 	type ReasoningEffort,
 	type VerbosityLevel,
 	type ReasoningEffortWithMinimal,
+	type ServiceTier,
 } from "@roo-code/types"
 
 import type { ApiHandlerOptions } from "../../shared/api"
 
 import { calculateApiCostOpenAI } from "../../shared/cost"
 
+import { convertToOpenAiMessages } from "../transform/openai-format"
 import { ApiStream, ApiStreamUsageChunk } from "../transform/stream"
 import { getModelParams } from "../transform/model-params"
 
@@ -36,6 +38,8 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 	private lastResponseId: string | undefined
 	private responseIdPromise: Promise<string | undefined> | undefined
 	private responseIdResolver: ((value: string | undefined) => void) | undefined
+	// Resolved service tier from Responses API (actual tier used by OpenAI)
+	private lastServiceTier: ServiceTier | undefined
 
 	// Event types handled by the shared event processor to avoid duplication
 	private readonly coreHandledEventTypes = new Set<string>([
@@ -65,57 +69,32 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 	private normalizeUsage(usage: any, model: OpenAiNativeModel): ApiStreamUsageChunk | undefined {
 		if (!usage) return undefined
 
-		// Prefer detailed shapes when available (Responses API)
-		const inputDetails = usage.input_tokens_details ?? usage.prompt_tokens_details
-
-		// Extract cache information from details with better readability
-		const hasCachedTokens = typeof inputDetails?.cached_tokens === "number"
-		const hasCacheMissTokens = typeof inputDetails?.cache_miss_tokens === "number"
-		const cachedFromDetails = hasCachedTokens ? inputDetails.cached_tokens : 0
-		const missFromDetails = hasCacheMissTokens ? inputDetails.cache_miss_tokens : 0
-
-		// If total input tokens are missing but we have details, derive from them
-		let totalInputTokens = usage.input_tokens ?? usage.prompt_tokens ?? 0
-		if (totalInputTokens === 0 && inputDetails && (cachedFromDetails > 0 || missFromDetails > 0)) {
-			totalInputTokens = cachedFromDetails + missFromDetails
-		}
-
+		const totalInputTokens = usage.input_tokens ?? usage.prompt_tokens ?? 0
 		const totalOutputTokens = usage.output_tokens ?? usage.completion_tokens ?? 0
-
-		// Note: missFromDetails is NOT used as fallback for cache writes
-		// Cache miss tokens represent tokens that weren't found in cache (part of input)
-		// Cache write tokens represent tokens being written to cache for future use
 		const cacheWriteTokens = usage.cache_creation_input_tokens ?? usage.cache_write_tokens ?? 0
+		const cacheReadTokens = usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? usage.cached_tokens ?? 0
 
-		const cacheReadTokens =
-			usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? usage.cached_tokens ?? cachedFromDetails ?? 0
+		// Resolve effective tier: prefer actual tier from response; otherwise requested tier
+		const effectiveTier =
+			this.lastServiceTier || (this.options.openAiNativeServiceTier as ServiceTier | undefined) || undefined
+		const effectiveInfo = this.applyServiceTierPricing(model.info, effectiveTier)
 
-		// Pass total input tokens directly to calculateApiCostOpenAI
-		// The function handles subtracting both cache reads and writes internally (see shared/cost.ts:46)
 		const totalCost = calculateApiCostOpenAI(
-			model.info,
+			effectiveInfo,
 			totalInputTokens,
 			totalOutputTokens,
-			cacheWriteTokens,
-			cacheReadTokens,
+			cacheWriteTokens || 0,
+			cacheReadTokens || 0,
 		)
 
-		const reasoningTokens =
-			typeof usage.output_tokens_details?.reasoning_tokens === "number"
-				? usage.output_tokens_details.reasoning_tokens
-				: undefined
-
-		const out: ApiStreamUsageChunk = {
+		return {
 			type: "usage",
-			// Keep inputTokens as TOTAL input to preserve correct context length
 			inputTokens: totalInputTokens,
 			outputTokens: totalOutputTokens,
 			cacheWriteTokens,
 			cacheReadTokens,
-			...(typeof reasoningTokens === "number" ? { reasoningTokens } : {}),
 			totalCost,
 		}
-		return out
 	}
 
 	private resolveResponseId(responseId: string | undefined): void {
@@ -146,6 +125,9 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 		messages: Anthropic.Messages.MessageParam[],
 		metadata?: ApiHandlerCreateMessageMetadata,
 	): ApiStream {
+		// Reset resolved tier for this request; will be set from response if present
+		this.lastServiceTier = undefined
+
 		// Use Responses API for ALL models
 		const { verbosity, reasoning } = this.getModel()
 
@@ -233,7 +215,12 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 			previous_response_id?: string
 			store?: boolean
 			instructions?: string
+			service_tier?: ServiceTier
 		}
+
+		// Validate requested tier against model support; if not supported, omit.
+		const requestedTier = (this.options.openAiNativeServiceTier as ServiceTier | undefined) || undefined
+		const allowedTiers = model.info.allowedServiceTiers || []
 
 		const body: Gpt5RequestBody = {
 			model: model.id,
@@ -262,6 +249,11 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 			// Use the per-request reserved output computed by Roo (params.maxTokens from getModelParams).
 			...(model.maxTokens ? { max_output_tokens: model.maxTokens } : {}),
 			...(requestPreviousResponseId && { previous_response_id: requestPreviousResponseId }),
+			// Include tier when selected and supported by the model, or when explicitly "default"
+			...(requestedTier &&
+				(requestedTier === "default" || allowedTiers.includes(requestedTier)) && {
+					service_tier: requestedTier,
+				}),
 		}
 
 		// Include text.verbosity only when the model explicitly supports it
@@ -293,15 +285,19 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 				}
 			}
 		} catch (sdkErr: any) {
-			// Check if this is a 400 error about previous_response_id not found
+			// Check if this is a 400 error about previous_response_id not found or invalid service_tier
 			const errorMessage = sdkErr?.message || sdkErr?.error?.message || ""
 			const is400Error = sdkErr?.status === 400 || sdkErr?.response?.status === 400
 			const isPreviousResponseError =
 				errorMessage.includes("Previous response") || errorMessage.includes("not found")
+			const isTierError =
+				(requestBody.service_tier &&
+					(/service[_ ]tier/i.test(errorMessage) ||
+						errorMessage.toLowerCase().includes("unsupported service tier") ||
+						errorMessage.toLowerCase().includes("invalid service tier"))) ||
+				false
 
 			if (is400Error && requestBody.previous_response_id && isPreviousResponseError) {
-				// Log the error and retry without the previous_response_id
-
 				// Remove the problematic previous_response_id and retry
 				const retryRequestBody = { ...requestBody }
 				delete retryRequestBody.previous_response_id
@@ -329,6 +325,33 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 					return
 				} catch (retryErr) {
 					// If retry also fails, fall back to SSE
+					yield* this.makeGpt5ResponsesAPIRequest(retryRequestBody, model, metadata)
+					return
+				}
+			}
+
+			if (is400Error && requestBody.service_tier && isTierError) {
+				// Retry without service_tier
+				const retryRequestBody = { ...requestBody }
+				delete retryRequestBody.service_tier
+
+				try {
+					const retryStream = (await (this.client as any).responses.create(
+						retryRequestBody,
+					)) as AsyncIterable<any>
+
+					if (typeof (retryStream as any)[Symbol.asyncIterator] !== "function") {
+						yield* this.makeGpt5ResponsesAPIRequest(retryRequestBody, model, metadata)
+						return
+					}
+
+					for await (const event of retryStream) {
+						for await (const outChunk of this.processEvent(event, model)) {
+							yield outChunk
+						}
+					}
+					return
+				} catch {
 					yield* this.makeGpt5ResponsesAPIRequest(retryRequestBody, model, metadata)
 					return
 				}
@@ -466,8 +489,6 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 					errorDetails.includes("Previous response") || errorDetails.includes("not found")
 
 				if (response.status === 400 && requestBody.previous_response_id && isPreviousResponseError) {
-					// Log the error and retry without the previous_response_id
-
 					// Remove the problematic previous_response_id and retry
 					const retryRequestBody = { ...requestBody }
 					delete retryRequestBody.previous_response_id
@@ -498,6 +519,39 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 					}
 
 					// Handle the successful retry response
+					yield* this.handleStreamResponse(retryResponse.body, model)
+					return
+				}
+
+				// If invalid or unsupported service_tier, retry without it
+				const isTierError =
+					requestBody.service_tier &&
+					(/service[_ ]tier/i.test(errorDetails) ||
+						errorDetails.toLowerCase().includes("unsupported service tier") ||
+						errorDetails.toLowerCase().includes("invalid service tier"))
+
+				if (response.status === 400 && requestBody.service_tier && isTierError) {
+					const retryRequestBody = { ...requestBody }
+					delete retryRequestBody.service_tier
+
+					const retryResponse = await fetch(url, {
+						method: "POST",
+						headers: {
+							"Content-Type": "application/json",
+							Authorization: `Bearer ${apiKey}`,
+							Accept: "text/event-stream",
+						},
+						body: JSON.stringify(retryRequestBody),
+					})
+
+					if (!retryResponse.ok) {
+						throw new Error(`Responses API retry failed (${retryResponse.status})`)
+					}
+
+					if (!retryResponse.body) {
+						throw new Error("Responses API error: No response body from retry request")
+					}
+
 					yield* this.handleStreamResponse(retryResponse.body, model)
 					return
 				}
@@ -635,6 +689,10 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 							// Store response ID for conversation continuity
 							if (parsed.response?.id) {
 								this.resolveResponseId(parsed.response.id)
+							}
+							// Capture resolved service tier if present
+							if (parsed.response?.service_tier) {
+								this.lastServiceTier = parsed.response.service_tier as ServiceTier
 							}
 
 							// Delegate standard event types to the shared processor to avoid duplication
@@ -927,6 +985,10 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 								if (parsed.response?.id) {
 									this.resolveResponseId(parsed.response.id)
 								}
+								// Capture resolved service tier if present
+								if (parsed.response?.service_tier) {
+									this.lastServiceTier = parsed.response.service_tier as ServiceTier
+								}
 
 								// Check if the done event contains the complete output (as a fallback)
 								if (
@@ -1051,6 +1113,10 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 		if (event?.response?.id) {
 			this.resolveResponseId(event.response.id)
 		}
+		// Capture resolved service tier when available
+		if (event?.response?.service_tier) {
+			this.lastServiceTier = event.response.service_tier as ServiceTier
+		}
 
 		// Handle known streaming text deltas
 		if (event?.type === "response.text.delta" || event?.type === "response.output_text.delta") {
@@ -1141,6 +1207,24 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 		return info.reasoningEffort as ReasoningEffortWithMinimal | undefined
 	}
 
+	/**
+	 * Returns a shallow-cloned ModelInfo with pricing overridden for the given tier, if available.
+	 * If no tier or no overrides exist, the original ModelInfo is returned.
+	 */
+	private applyServiceTierPricing(info: ModelInfo, tier?: ServiceTier): ModelInfo {
+		if (!tier || tier === "default") return info
+		const tierPricing =
+			(tier === "flex" ? info.serviceTierPricing?.flex : info.serviceTierPricing?.priority) || undefined
+		if (!tierPricing) return info
+		return {
+			...info,
+			inputPrice: tierPricing.inputPrice ?? info.inputPrice,
+			outputPrice: tierPricing.outputPrice ?? info.outputPrice,
+			cacheReadsPrice: tierPricing.cacheReadsPrice ?? info.cacheReadsPrice,
+			cacheWritesPrice: tierPricing.cacheWritesPrice ?? info.cacheWritesPrice,
+		}
+	}
+
 	// Removed isResponsesApiModel method as ALL models now use the Responses API
 
 	override getModel() {
@@ -1212,6 +1296,13 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 				],
 				stream: false, // Non-streaming for completePrompt
 				store: false, // Don't store prompt completions
+			}
+
+			// Include service tier if selected and supported
+			const requestedTier = (this.options.openAiNativeServiceTier as ServiceTier | undefined) || undefined
+			const allowedTiers = model.info.allowedServiceTiers || []
+			if (requestedTier && (requestedTier === "default" || allowedTiers.includes(requestedTier))) {
+				requestBody.service_tier = requestedTier
 			}
 
 			// Add reasoning if supported
