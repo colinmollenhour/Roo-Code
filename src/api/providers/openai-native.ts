@@ -69,10 +69,24 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 	private normalizeUsage(usage: any, model: OpenAiNativeModel): ApiStreamUsageChunk | undefined {
 		if (!usage) return undefined
 
-		const totalInputTokens = usage.input_tokens ?? usage.prompt_tokens ?? 0
+		// Extract cached tokens from detailed shapes if available
+		const cachedFromDetails =
+			usage.input_tokens_details?.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? 0
+
+		// Derive total input from details if main totals are missing
+		const derivedInput = usage.input_tokens_details
+			? (usage.input_tokens_details.cached_tokens ?? 0) + (usage.input_tokens_details.cache_miss_tokens ?? 0)
+			: 0
+
+		const totalInputTokens = usage.input_tokens ?? usage.prompt_tokens ?? derivedInput ?? 0
 		const totalOutputTokens = usage.output_tokens ?? usage.completion_tokens ?? 0
 		const cacheWriteTokens = usage.cache_creation_input_tokens ?? usage.cache_write_tokens ?? 0
-		const cacheReadTokens = usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? usage.cached_tokens ?? 0
+		// Use detailed shapes for cache reads with proper fallback chain
+		const cacheReadTokens =
+			usage.cache_read_input_tokens ?? usage.cache_read_tokens ?? usage.cached_tokens ?? cachedFromDetails
+
+		// Extract reasoning tokens from output details if available
+		const reasoningTokens = usage.output_tokens_details?.reasoning_tokens
 
 		// Resolve effective tier: prefer actual tier from response; otherwise requested tier
 		const effectiveTier =
@@ -87,7 +101,7 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 			cacheReadTokens || 0,
 		)
 
-		return {
+		const result: ApiStreamUsageChunk = {
 			type: "usage",
 			inputTokens: totalInputTokens,
 			outputTokens: totalOutputTokens,
@@ -95,6 +109,13 @@ export class OpenAiNativeHandler extends BaseProvider implements SingleCompletio
 			cacheReadTokens,
 			totalCost,
 		}
+
+		// Only include reasoningTokens if present
+		if (reasoningTokens !== undefined) {
+			;(result as any).reasoningTokens = reasoningTokens
+		}
+
+		return result
 	}
 
 	private resolveResponseId(responseId: string | undefined): void {
